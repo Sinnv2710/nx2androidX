@@ -86,7 +86,26 @@ def with_profile(tid: str):
     return profiles_layer.copy_to_games(tid)
 
 
-def build_host(tid: str, out: Path, jobs: int) -> Path:
+def profile_layer_or_tree_has(tid: str) -> bool:
+    """The game has a profile in the tool tree's own dm/games (an official one)"""
+    return (DM / 'games' / tid / 'game.tsv').is_file()
+
+
+def experimental_profile_root(tid: str, data: Path, profile_dir: Path = None):
+    """The folder that holds <tid>/game.tsv for an experimental port, None when the game has no such profile.
+
+    A game the tool has no profile for is ported with a guessed one that lives in the port's build folder
+    (<build>/profile/<tid>/), not in dm/games and not in the player's imported layer. Looked for, in order: the
+    folder the caller names, the data pack's own profile/ folder, and the build folder next to the data folder
+    (<files>/work/<tid>_build/ on the phone, which sits beside <files>/ports/)."""
+    cands = [profile_dir] if profile_dir else []
+    cands += [data / 'profile', data.parent.parent / 'work' / f'{tid}_build' / 'profile', data.parent / f'{tid}_build' / 'profile']
+    for c in cands:
+        if c and (Path(c) / tid / 'game.tsv').is_file(): return Path(c)
+    return None
+
+
+def build_host(tid: str, out: Path, jobs: int, profile_root: Path = None) -> Path:
     """The host of this game as a standalone APK: libdmhost.so, the upstream's APK front, built for the phone.
 
     The profile comes from the player's profile layer (the app does not carry the profiles): it is copied into the
@@ -96,6 +115,9 @@ def build_host(tid: str, out: Path, jobs: int) -> Path:
     args = [sys.executable, str(DM / 'android/build.py'), '--game', tid, '--ndk', str(ndk), '--out', str(out),
             '--lib', '--release', '--jobs', str(jobs)]
     env = dict(os.environ, DM_GAME=tid)
+    if profile_root:   # an experimental port: its profile is outside dm/games, so every tool of the build is pointed at it (the port step does the same)
+        env['DM_GAMES_DIR'] = os.pathsep.join([str(profile_root)] + [d for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d and d != str(profile_root)])
+        env['DM_GAMES_FIRST'] = '1'
     tc_lib = toolchain.toolchain_lib_dirs()
     if tc_lib: env['LD_LIBRARY_PATH'] = str(tc_lib[0]) + os.pathsep + env.get('LD_LIBRARY_PATH', '')
     r = subprocess.run(args, capture_output=True, text=True, errors='replace', env=env)
@@ -175,16 +197,17 @@ def pack_apk(so: Path, out: Path, key: Path, man: dict, data: Path, driver: Path
 
 
 def export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offset: int = 0,
-           package: str = None, version_name: str = None, jobs: int = 8, emit=print) -> dict:
+           package: str = None, version_name: str = None, jobs: int = 8, emit=print, profile_dir: Path = None) -> dict:
     """The APK of a game whose data folder is ready: the host, the APK, the driver's line in env.txt.
     → {'apk', 'data', 'package', 'size', 'driver'}"""
     man = manifest(data)
     tid = title_id_of(man)
-    copied = with_profile(tid)   # the profile the tools look for is in the tree's dm/games while the build runs
+    copied = with_profile(tid)
+    profile_root = None if copied or profile_layer_or_tree_has(tid) else experimental_profile_root(tid, Path(data), profile_dir)   # the profile the tools look for is in the tree's dm/games while the build runs
     try:
         emit(f'{man.get("name") or tid}: building the host for a standalone APK')
         with tempfile.TemporaryDirectory(prefix='nx2a_export_') as t:
-            so = build_host(tid, Path(t), jobs)
+            so = build_host(tid, Path(t), jobs, profile_root)
             emit(f'{man.get("name") or tid}: the host is {so.stat().st_size / 2**20:.1f} MB')
             size = pack_apk(so, out, key, man, data, driver=driver,
                             version_code=version_code(str(man.get('version') or '1.0'), vercode_offset),

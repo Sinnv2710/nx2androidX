@@ -97,3 +97,30 @@ class ExportSizeTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExperimentalProfileTest(unittest.TestCase):
+    """An experimental port's guessed profile lives in <build>/profile/<id>/, so the export has to find it there."""
+    TID = '0100D6E0234F0000'
+
+    def _profile(self, root):
+        (root / self.TID).mkdir(parents=True)
+        (root / self.TID / 'game.tsv').write_text('name\tTest\n', encoding='utf-8')
+
+    def test_found_in_the_build_folder_beside_the_data_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); data = d / 'ports' / 'Game-data'; data.mkdir(parents=True)
+            self._profile(d / 'work' / f'{self.TID}_build' / 'profile')
+            self.assertEqual(export_apk.experimental_profile_root(self.TID, data), d / 'work' / f'{self.TID}_build' / 'profile')
+
+    def test_found_in_the_data_pack_and_named_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); data = d / 'data'; data.mkdir()
+            self._profile(data / 'profile')
+            self.assertEqual(export_apk.experimental_profile_root(self.TID, data), data / 'profile')
+            named = d / 'named'; self._profile(named)
+            self.assertEqual(export_apk.experimental_profile_root(self.TID, data, named), named)
+
+    def test_none_without_a_profile(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(export_apk.experimental_profile_root(self.TID, Path(d)))
