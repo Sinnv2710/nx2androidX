@@ -86,8 +86,8 @@ def with_profile(tid: str):
     return profiles_layer.copy_to_games(tid)
 
 
-def profile_layer_or_tree_has(tid: str) -> bool:
-    """The game has a profile in the tool tree's own dm/games (an official one)"""
+def tree_has_profile(tid: str) -> bool:
+    """The tool tree's own dm/games has a profile for the game (an official one)"""
     return (DM / 'games' / tid / 'game.tsv').is_file()
 
 
@@ -216,7 +216,7 @@ def _export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offse
     → {'apk', 'data', 'package', 'size', 'driver'}"""
     man = manifest(data)
     tid = title_id_of(man)
-    copied = with_profile(tid)
+    copied = with_profile(tid)   # the profile the tools look for is in the tree's dm/games while the build runs
     try:
         emit(f'{man.get("name") or tid}: building the host for a standalone APK')
         with tempfile.TemporaryDirectory(prefix='nx2a_export_') as t:
@@ -241,7 +241,7 @@ def export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offset
     own is an experimental port: its guessed profile is found (profile_dir, the data pack's, the build folder) and
     the whole export runs with it in DM_GAMES_DIR."""
     tid = title_id_of(manifest(data))
-    own = profile_layer_or_tree_has(tid) or profiles_layer.layer_profile(tid)
+    own = tree_has_profile(tid) or profiles_layer.layer_profile(tid)
     root = None if own else experimental_profile_root(tid, Path(data), profile_dir)
     with profile_env(root):
         return _export(data, out, key, driver, vercode_offset, package, version_name, jobs, emit)

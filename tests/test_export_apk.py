@@ -95,9 +95,6 @@ class ExportSizeTest(unittest.TestCase):
         self.assertEqual(35 * 1024 * 1024, 36700160)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class ExperimentalProfileTest(unittest.TestCase):
     """An experimental port's guessed profile lives in <build>/profile/<id>/, so the export has to find it there."""
@@ -124,3 +121,21 @@ class ExperimentalProfileTest(unittest.TestCase):
     def test_none_without_a_profile(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(export_apk.experimental_profile_root(self.TID, Path(d)))
+
+    def test_the_environment_is_set_for_the_export_and_put_back(self):
+        import os
+        keep = {k: os.environ.pop(k, None) for k in ('DM_GAMES_DIR', 'DM_GAMES_FIRST')}
+        try:
+            with export_apk.profile_env(Path('/x/profile')):
+                self.assertEqual(os.environ['DM_GAMES_DIR'].split(os.pathsep)[0], '/x/profile')
+                self.assertEqual(os.environ['DM_GAMES_FIRST'], '1')
+            self.assertNotIn('DM_GAMES_DIR', os.environ); self.assertNotIn('DM_GAMES_FIRST', os.environ)
+            with export_apk.profile_env(None):
+                self.assertNotIn('DM_GAMES_DIR', os.environ)
+        finally:
+            for k, v in keep.items():
+                if v is not None: os.environ[k] = v
+
+
+if __name__ == '__main__':
+    unittest.main()
