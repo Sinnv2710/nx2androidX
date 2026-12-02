@@ -18,7 +18,7 @@ key (the app's own), so a rebuild of the same game installs over the one before 
 DM_VK_DRIVER in the data folder's env.txt names it). Without one the game runs on the device's own driver, and the
 row is removed from env.txt.
 """
-import json, os, shutil, subprocess, sys, tempfile
+import contextlib, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 from porter import profiles_layer, toolchain
@@ -105,7 +105,24 @@ def experimental_profile_root(tid: str, data: Path, profile_dir: Path = None):
     return None
 
 
-def build_host(tid: str, out: Path, jobs: int, profile_root: Path = None) -> Path:
+@contextlib.contextmanager
+def profile_env(profile_root):
+    """An experimental port's profile is outside dm/games, so the host build, the APK packer and the in-process profile
+    lookups are all pointed at it for the length of the export (the port step does the same): DM_GAMES_DIR names the
+    folder, DM_GAMES_FIRST makes it win. The variables are put back afterwards."""
+    if not profile_root:
+        yield; return
+    keep = {k: os.environ.get(k) for k in ('DM_GAMES_DIR', 'DM_GAMES_FIRST')}
+    os.environ['DM_GAMES_DIR'] = os.pathsep.join([str(profile_root)] + [d for d in (keep['DM_GAMES_DIR'] or '').split(os.pathsep) if d and d != str(profile_root)])
+    os.environ['DM_GAMES_FIRST'] = '1'
+    try: yield
+    finally:
+        for k, v in keep.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+
+
+def build_host(tid: str, out: Path, jobs: int) -> Path:
     """The host of this game as a standalone APK: libdmhost.so, the upstream's APK front, built for the phone.
 
     The profile comes from the player's profile layer (the app does not carry the profiles): it is copied into the
@@ -115,9 +132,6 @@ def build_host(tid: str, out: Path, jobs: int, profile_root: Path = None) -> Pat
     args = [sys.executable, str(DM / 'android/build.py'), '--game', tid, '--ndk', str(ndk), '--out', str(out),
             '--lib', '--release', '--jobs', str(jobs)]
     env = dict(os.environ, DM_GAME=tid)
-    if profile_root:   # an experimental port: its profile is outside dm/games, so every tool of the build is pointed at it (the port step does the same)
-        env['DM_GAMES_DIR'] = os.pathsep.join([str(profile_root)] + [d for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d and d != str(profile_root)])
-        env['DM_GAMES_FIRST'] = '1'
     tc_lib = toolchain.toolchain_lib_dirs()
     if tc_lib: env['LD_LIBRARY_PATH'] = str(tc_lib[0]) + os.pathsep + env.get('LD_LIBRARY_PATH', '')
     r = subprocess.run(args, capture_output=True, text=True, errors='replace', env=env)
@@ -196,18 +210,17 @@ def pack_apk(so: Path, out: Path, key: Path, man: dict, data: Path, driver: Path
     return out.stat().st_size
 
 
-def export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offset: int = 0,
-           package: str = None, version_name: str = None, jobs: int = 8, emit=print, profile_dir: Path = None) -> dict:
+def _export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offset: int = 0,
+           package: str = None, version_name: str = None, jobs: int = 8, emit=print) -> dict:
     """The APK of a game whose data folder is ready: the host, the APK, the driver's line in env.txt.
     → {'apk', 'data', 'package', 'size', 'driver'}"""
     man = manifest(data)
     tid = title_id_of(man)
     copied = with_profile(tid)
-    profile_root = None if copied or profile_layer_or_tree_has(tid) else experimental_profile_root(tid, Path(data), profile_dir)   # the profile the tools look for is in the tree's dm/games while the build runs
     try:
         emit(f'{man.get("name") or tid}: building the host for a standalone APK')
         with tempfile.TemporaryDirectory(prefix='nx2a_export_') as t:
-            so = build_host(tid, Path(t), jobs, profile_root)
+            so = build_host(tid, Path(t), jobs)
             emit(f'{man.get("name") or tid}: the host is {so.stat().st_size / 2**20:.1f} MB')
             size = pack_apk(so, out, key, man, data, driver=driver,
                             version_code=version_code(str(man.get('version') or '1.0'), vercode_offset),
@@ -220,6 +233,18 @@ def export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offset
     say(f'{out}: {size / 2**20:.1f} MB (the data: {game_files_dir(str(man["package"]))})')
     return {'apk': str(out), 'data': game_files_dir(str(man['package'])), 'package': str(man['package']), 'size': size,
             'driver': str(driver) if driver else ''}
+
+
+def export(data: Path, out: Path, key: Path, driver: Path = None, vercode_offset: int = 0,
+           package: str = None, version_name: str = None, jobs: int = 8, emit=print, profile_dir: Path = None) -> dict:
+    """The APK of a game whose data folder is ready (see _export). A game with no profile of the tree's or the player's
+    own is an experimental port: its guessed profile is found (profile_dir, the data pack's, the build folder) and
+    the whole export runs with it in DM_GAMES_DIR."""
+    tid = title_id_of(manifest(data))
+    own = profile_layer_or_tree_has(tid) or profiles_layer.layer_profile(tid)
+    root = None if own else experimental_profile_root(tid, Path(data), profile_dir)
+    with profile_env(root):
+        return _export(data, out, key, driver, vercode_offset, package, version_name, jobs, emit)
 
 
 def version_code(ver: str, offset: int = 0) -> int:
